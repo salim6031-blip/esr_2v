@@ -1,15 +1,20 @@
 package com.example.esr2
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
+import android.speech.RecognizerIntent
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import android.os.Bundle
 import android.util.Log
 import androidx.annotation.RequiresApi
 import com.example.esr2.databinding.ActivityMainBinding
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
@@ -58,6 +63,17 @@ class MainActivity : AppCompatActivity() {
         21,19,18,17,13,12,12,10)
     private var indexCap = 12
     private var indexVolt = 1
+
+    private val speechLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            if (!matches.isNullOrEmpty()) {
+                processVoiceResult(matches[0])
+            }
+        }
+    }
     private val arr = arrayOf(cList1,cList2_2,cList3_3,cList4_7,cList6_8,cList8_2,cList10,cList22,cList33,cList47,cList68,cList82,cList100,cList220,cList330,cList470,cList680,cList820,
         cList1000,cList2200,cList3300,cList4700,cList6800,cList8200)
     @SuppressLint("SetTextI18n")
@@ -96,6 +112,117 @@ class MainActivity : AppCompatActivity() {
             showEsr(indexCap,indexVolt)
         }
         showEsr(indexCap,indexVolt)
+
+        binding.fabMic.setOnClickListener {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажите ёмкость и напряжение")
+            }
+            try {
+                speechLauncher.launch(intent)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Распознавание речи недоступно", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    @SuppressLint("SetTextI18n")
+    private fun processVoiceResult(text: String) {
+        val lower = text.lowercase(Locale("ru"))
+        Toast.makeText(this, "Распознано: $lower", Toast.LENGTH_LONG).show()
+
+        val capValue = extractNumberBefore(lower, "(?:микрофарад\\S*|мкф)")
+        val voltValue = extractNumberBefore(lower, "(?:вольт\\S*|в(?:\\s|$))")
+
+        if (capValue != null) {
+            val nearestCapIndex = findNearestIndex(capValue, capList)
+            indexCap = nearestCapIndex
+            binding.numberPickerCap.value = nearestCapIndex
+            binding.tvCap.text = "${capList[nearestCapIndex]}uF"
+        }
+
+        if (voltValue != null) {
+            val nearestVoltIndex = findNearestIndex(voltValue, voltList)
+            indexVolt = nearestVoltIndex
+            binding.numberPickerVolt.value = nearestVoltIndex
+            binding.tvVolt.text = "${voltList[nearestVoltIndex]}V"
+        }
+
+        if (capValue != null || voltValue != null) {
+            showEsr(indexCap, indexVolt)
+        } else {
+            Toast.makeText(this, "Не удалось распознать значения", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val wordToNumber = mapOf(
+        "ноль" to "0", "один" to "1", "одна" to "1", "одну" to "1",
+        "два" to "2", "две" to "2", "три" to "3", "четыре" to "4",
+        "пять" to "5", "шесть" to "6", "семь" to "7", "восемь" to "8",
+        "девять" to "9", "десять" to "10", "одиннадцать" to "11",
+        "двенадцать" to "12", "тринадцать" to "13", "четырнадцать" to "14",
+        "пятнадцать" to "15", "шестнадцать" to "16", "семнадцать" to "17",
+        "восемнадцать" to "18", "девятнадцать" to "19", "двадцать" to "20",
+        "тридцать" to "30", "сорок" to "40", "пятьдесят" to "50",
+        "шестьдесят" to "60", "семьдесят" to "70", "восемьдесят" to "80",
+        "девяносто" to "90", "сто" to "100", "двести" to "200",
+        "триста" to "300", "четыреста" to "400", "пятьсот" to "500",
+        "шестьсот" to "600", "семьсот" to "700", "восемьсот" to "800",
+        "девятьсот" to "900", "тысяча" to "1000", "тысячи" to "1000",
+        "тысяч" to "1000"
+    )
+
+    private fun wordsToNumbers(text: String): String {
+        var result = text
+        // Сначала заменяем составные числа: "две тысячи двести" → 2*1000+200 = 2200
+        // Обработка "X тысяч(а/и) Y"
+        result = result.replace(Regex("""(\S+)\s+тысяч[аи]?\s+(\S+)""")) { m ->
+            val thousands = wordToNumber[m.groupValues[1]]?.toIntOrNull()
+            val remainder = wordToNumber[m.groupValues[2]]?.toIntOrNull()
+            if (thousands != null && remainder != null) {
+                (thousands * 1000 + remainder).toString()
+            } else if (thousands != null) {
+                (thousands * 1000).toString() + " " + m.groupValues[2]
+            } else {
+                m.value
+            }
+        }
+        // Замена оставшихся одиночных слов-числительных
+        for ((word, num) in wordToNumber) {
+            result = result.replace(Regex("""(?<=\s|^)$word(?=\s|$)"""), num)
+        }
+        return result
+    }
+
+    private fun extractNumberBefore(text: String, keyword: String): Double? {
+        // Слова-числительные → цифры
+        var normalized = wordsToNumbers(text)
+        // "4 и 7 микрофарад" → "4.7 микрофарад"
+        normalized = normalized.replace(Regex("""(\d+)\s+и\s+(\d+)"""), "$1.$2")
+        val regex = Regex("""(\d[\d\s.,]*\d|\d)\s*$keyword""")
+        val match = regex.find(normalized)
+        if (match != null) {
+            val raw = match.groupValues[1].replace(" ", "").replace(",", ".")
+            // "1.000" → 1000 (точка как разделитель тысяч, если после неё ровно 3 цифры)
+            val cleaned = raw.replace(Regex("""\.(\d{3})(?!\d)"""), "$1")
+            return cleaned.toDoubleOrNull()
+        }
+        return null
+    }
+
+    private fun findNearestIndex(value: Double, list: List<String>): Int {
+        var bestIndex = 0
+        var bestDiff = Double.MAX_VALUE
+        for (i in list.indices) {
+            val listVal = list[i].toDoubleOrNull() ?: continue
+            val diff = kotlin.math.abs(value - listVal)
+            if (diff < bestDiff) {
+                bestDiff = diff
+                bestIndex = i
+            }
+        }
+        return bestIndex
     }
 
     @SuppressLint("SetTextI18n")
